@@ -13,7 +13,7 @@ This repository rarely runs CI of its own, but it is not dead: it is the
 published copy of Owlwatch's `actions/runner/`, copied here by hand
 (`docs/runner-fallback.md`, P7, in `owlwatch-sh/owlwatch`).
 
-- **Owlwatch** (`owlwatch-sh/owlwatch`): ten of its workflows pick their
+- **Owlwatch** (`owlwatch-sh/owlwatch`): twelve of its workflows pick their
   runners with it, pinned by commit SHA.
 - **Barnaby** (`owlwatch-sh/barnaby`): its `ci.yml` and `release.yml`,
   pinned by SHA, from owlwatch-sh/barnaby#167 on.
