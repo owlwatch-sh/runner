@@ -40,12 +40,42 @@ Several routes at once, one output per key:
 `server` defaults to `https://hooks.owlwatch.sh`; a self-hosted Owlwatch passes
 its own public origin.
 
+**A route sized to its jobs.** When the jobs of this workflow that ran on a
+route's label need less memory than it asks for, Owlwatch may answer with that
+label and one memory word added after its CPU word:
+`owlwatch-4vcpu-ubuntu-latest` becomes `owlwatch-4vcpu-6gb-ubuntu-latest`. That
+is the only label the picker outputs that you did not write, and it accepts no
+other change: a label that is not exactly yours plus that word gives your own
+`want` label instead. It is the same machine with less memory, so jobs that
+share a label are not all sized by the largest of them (`docs/job-sizes.md`,
+"Per route").
+
 On Owlwatch's hosted service fallback is off until it is turned on for the
 repository in the dashboard, and until then Owlwatch answers "Owlwatch" for
 every route. A self-hosted Owlwatch has no dashboard to turn it on from, so the
 picker being in the workflow is the opt-in there. Either way, when the picker
 itself cannot get an answer — Owlwatch unreachable, an error, no OIDC token —
 it chooses the fallback: that is the case it exists for.
+
+## Skipping instead of falling back
+
+A route may have no fallback runner: write `skip` as its fallback. When
+Owlwatch can take the route its output is the Owlwatch label as usual; when it
+cannot, the output is empty, and the jobs reading it skip if they say so:
+
+```yaml
+          routes: |
+            windows: owlwatch-4vcpu-windows-2025 -> skip
+  test-windows:
+    needs: pick
+    if: needs.pick.outputs.windows != ''
+    runs-on: ${{ needs.pick.outputs.windows }}
+```
+
+Use it where the only other runner is one you would rather not pay for (hosted
+Windows and macOS minutes are billed at a multiple of Linux). A job reading a
+`skip` route without that condition fails instead, with no runner to run on.
+A skip opens or comments on the fallback issue like any fallback.
 
 ## The fallback issue
 

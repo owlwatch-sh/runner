@@ -7,7 +7,9 @@ inputs:
     description: The Owlwatch label to use when Owlwatch can take the job.
     required: false
   fallback:
-    description: The label to use otherwise. Yours; Owlwatch never chooses it.
+    description: >-
+      The label to use otherwise. Yours; Owlwatch never chooses it. `skip`
+      means none: the output is then empty, for jobs that skip on it.
     required: false
   routes:
     description: >-

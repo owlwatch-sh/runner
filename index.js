@@ -4,7 +4,14 @@
 // writes either that label or the customer's fallback as an output. It fails
 // open: any error, refusal or silence chooses the fallback, because the case
 // this exists for is Owlwatch being down. Every output is one of the labels the
-// workflow itself wrote; the server's answer is a verdict, never a label.
+// workflow itself wrote, or its want label with one memory word Owlwatch fitted
+// to the workflow's jobs (sized); the server's answer is otherwise a verdict,
+// never a label.
+//
+// A route whose fallback is the word `skip` has no fallback runner: when
+// Owlwatch cannot take it, its output is empty, and the jobs reading it skip
+// on `if: needs.pick.outputs.<key> != ''` rather than run on a runner the
+// workflow would pay for.
 //
 // No dependencies, so nothing is installed or bundled per run.
 'use strict'
@@ -22,6 +29,25 @@ const RETRY_MS = 10_000
 const MAX_GRACE_MS = 30 * 60_000
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const KEY = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
+const MEMORY_WORD = /^[1-9][0-9]{0,2}gb$/
+const CPU_WORD = /^[0-9]+v?cpu$/i
+const SKIP = 'skip'
+
+// sized is whether label is want with one memory word added right after its
+// CPU word (`owlwatch-4vcpu-ubuntu-latest` -> `owlwatch-4vcpu-4gb-ubuntu-latest`):
+// the one label Owlwatch may answer with that the workflow did not write,
+// asking for less memory for the same machine (docs/job-sizes.md, "Per
+// route"). A want that names its memory already is never sized.
+function sized(want, label) {
+  if (typeof label !== 'string' || !LABEL.test(label)) return false
+  const w = want.split('-')
+  const l = label.split('-')
+  if (l.length !== w.length + 1 || w.some((s) => /^[0-9]+gb$/i.test(s))) return false
+  for (let i = 1; i < l.length; i++) {
+    if (MEMORY_WORD.test(l[i]) && CPU_WORD.test(l[i - 1]) && [...l.slice(0, i), ...l.slice(i + 1)].join('-') === want) return true
+  }
+  return false
+}
 
 function parseRoutes(env) {
   const input = (name) => (env[`INPUT_${name.toUpperCase()}`] || '').trim()
@@ -114,7 +140,8 @@ async function idToken(env, audience) {
 }
 
 // ask returns the server's verdict per route key: "want", "fallback" or
-// "unhealthy", each with a reason, plus how long to ride out "unhealthy".
+// "unhealthy", each with a reason and, for want, any sized label (sized), plus
+// how long to ride out "unhealthy".
 async function ask(server, token, routes) {
   const body = JSON.stringify({ labels: Object.fromEntries(routes.map((r) => [r.key, r.want])) })
   const res = await request(new URL('/runner/pick', server), {
@@ -129,7 +156,11 @@ async function ask(server, token, routes) {
     const v = parsed.labels && parsed.labels[r.key]
     const answer = v && v.answer
     if (answer !== 'want' && answer !== 'fallback' && answer !== 'unhealthy') throw new Error(`Owlwatch gave no answer for ${r.key}`)
-    verdicts[r.key] = { answer, reason: typeof v.reason === 'string' ? v.reason.slice(0, 200) : '' }
+    verdicts[r.key] = {
+      answer,
+      reason: typeof v.reason === 'string' ? v.reason.slice(0, 200) : '',
+      label: answer === 'want' && sized(r.want, v.label) ? v.label : '',
+    }
   }
   const grace = Number(parsed.graceSeconds)
   return { verdicts, graceMs: Number.isFinite(grace) && grace > 0 ? Math.min(grace * 1000, MAX_GRACE_MS) : 0 }
@@ -188,7 +219,8 @@ async function decide(env, routes, { now = Date.now, wait = sleep } = {}) {
     const why = {}
     for (const r of pending) {
       const v = result.verdicts[r.key]
-      if (v.answer === 'want') settle(r, r.want, 'Owlwatch is healthy and has it')
+      if (v.answer === 'want' && v.label) settle(r, v.label, `Owlwatch is healthy and has it; ${v.reason || 'memory fitted to the workflow\'s jobs'}`)
+      else if (v.answer === 'want') settle(r, r.want, 'Owlwatch is healthy and has it')
       else if (v.answer === 'fallback') settle(r, r.fallback, v.reason || 'Owlwatch declined')
       else why[r.key] = v.reason
     }
@@ -206,12 +238,14 @@ function writeOutputs(env, routes, chosen) {
   const summary = ['| Route | Runner | Why |', '|---|---|---|']
   for (const r of routes) {
     const c = chosen[r.key]
-    // Belt and braces: an output is only ever one of the workflow's labels.
-    const label = c.label === r.want ? r.want : r.fallback
-    lines.push(`${r.key}=${label}`)
-    summary.push(`| ${r.key} | \`${label}\` | ${c.reason.replace(/[|\n]/g, ' ')} |`)
-    const kind = label === r.want ? 'notice' : 'warning'
-    process.stdout.write(`::${kind} title=Owlwatch runner (${r.key})::${label}: ${c.reason.replace(/[\r\n%]/g, ' ')}\n`)
+    // Belt and braces: an output is only ever one of the workflow's labels,
+    // or its want sized.
+    const label = c.label === r.want || sized(r.want, c.label) ? c.label : r.fallback
+    const skipped = label === r.fallback && r.fallback === SKIP
+    lines.push(`${r.key}=${skipped ? '' : label}`)
+    summary.push(`| ${r.key} | ${skipped ? 'skipped' : `\`${label}\``} | ${c.reason.replace(/[|\n]/g, ' ')} |`)
+    const kind = label === r.fallback ? 'warning' : 'notice'
+    process.stdout.write(`::${kind} title=Owlwatch runner (${r.key})::${skipped ? 'skipped' : label}: ${c.reason.replace(/[\r\n%]/g, ' ')}\n`)
   }
   if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, lines.join('\n') + '\n')
   if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, summary.join('\n') + '\n')
@@ -242,12 +276,16 @@ function kind(reason) {
 
 const cell = (s) => String(s).replace(/[|\r\n]/g, ' ')
 
+// fellBack is whether a route went to its fallback: a sized want is still
+// Owlwatch's.
+const fellBack = (r, chosen) => chosen[r.key].label !== r.want && !sized(r.want, chosen[r.key].label)
+
 function fallbackComment(env, routes, chosen, at) {
   const server = env.GITHUB_SERVER_URL || 'https://github.com'
   const run = `${server}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}` +
     (env.GITHUB_RUN_ATTEMPT ? `/attempts/${env.GITHUB_RUN_ATTEMPT}` : '')
-  const rows = routes.filter((r) => chosen[r.key].label !== r.want).map((r) =>
-    `| ${cell(r.key)} | \`${cell(r.want)}\` → \`${cell(r.fallback)}\` | ${cell(kind(chosen[r.key].reason))} | ${cell(chosen[r.key].reason)} |`)
+  const rows = routes.filter((r) => fellBack(r, chosen)).map((r) =>
+    `| ${cell(r.key)} | \`${cell(r.want)}\` → ${r.fallback === SKIP ? 'skipped' : `\`${cell(r.fallback)}\``} | ${cell(kind(chosen[r.key].reason))} | ${cell(chosen[r.key].reason)} |`)
   return [
     `**${at}**: workflow **${cell(env.GITHUB_WORKFLOW || '?')}**, [run ${env.GITHUB_RUN_ID || '?'}` +
       `${env.GITHUB_RUN_ATTEMPT ? ` attempt ${env.GITHUB_RUN_ATTEMPT}` : ''}](${run}), picker job \`${cell(env.GITHUB_JOB || '?')}\`` +
@@ -260,7 +298,7 @@ function fallbackComment(env, routes, chosen, at) {
 }
 
 const ISSUE_INTRO = [
-  'The Owlwatch runner picker sent jobs to your fallback runners. Each fallback is a comment below.',
+  'The Owlwatch runner picker sent jobs to your fallback runners, or skipped them where a route has none. Each fallback is a comment below.',
   '',
   'This issue is closed by the picker once Owlwatch serves every route of a run again, so while it is open, runs have fallen back since it was last cleared. Turn it off with `alert: false` on the picker step.',
 ].join('\n')
@@ -270,7 +308,7 @@ const ISSUE_INTRO = [
 // did, or why it could not, for the job summary.
 async function alert(env, routes, chosen, { now = () => new Date() } = {}) {
   if ((env.INPUT_ALERT || 'true').trim().toLowerCase() === 'false') return ''
-  const fellBack = routes.some((r) => chosen[r.key].label !== r.want)
+  const anyFellBack = routes.some((r) => fellBack(r, chosen))
   try {
     const token = (env.INPUT_TOKEN || '').trim()
     if (!token) throw new Error('no token')
@@ -304,7 +342,7 @@ async function alert(env, routes, chosen, { now = () => new Date() } = {}) {
       issue = open.find((i) => i && !i.pull_request && Number.isInteger(i.number)) || null
       if (open.length < 100) break
     }
-    if (!fellBack) {
+    if (!anyFellBack) {
       if (!issue) return ''
       await gh('POST', `/issues/${issue.number}/comments`, {
         body: `**${now().toISOString()}**: Owlwatch served every route of run ${env.GITHUB_RUN_ID || '?'} again, so this is closed. It reopens as a new issue the next time a run falls back.`,
@@ -332,8 +370,8 @@ async function alert(env, routes, chosen, { now = () => new Date() } = {}) {
     await gh('POST', `/issues/${created.number}/comments`, { body: comment })
     return `Opened fallback issue #${created.number}.${note}`
   } catch (e) {
-    return fellBack || !/no token/.test(e.message)
-      ? `Could not ${fellBack ? 'write' : 'check'} the fallback issue: ${e.message}. The picker's answer stands.`
+    return anyFellBack || !/no token/.test(e.message)
+      ? `Could not ${anyFellBack ? 'write' : 'check'} the fallback issue: ${e.message}. The picker's answer stands.`
       : ''
   }
 }
@@ -369,7 +407,7 @@ async function main(env = process.env) {
   return 0
 }
 
-module.exports = { parseRoutes, serverURL, decide, writeOutputs, alert, main }
+module.exports = { parseRoutes, serverURL, sized, decide, writeOutputs, alert, main }
 
 if (require.main === module) {
   // Exit as soon as the outputs are written: an abandoned connection must not

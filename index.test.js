@@ -7,7 +7,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { test } = require('node:test')
 
-const { parseRoutes, serverURL, decide, writeOutputs, alert, main } = require('./index.js')
+const { parseRoutes, serverURL, sized, decide, writeOutputs, alert, main } = require('./index.js')
 
 // stub serves the OIDC token endpoint and /runner/pick, answering pick with
 // each successive entry of answers (the last repeats).
@@ -224,6 +224,34 @@ test('outputs are only ever the workflow’s own labels', () => {
   fs.rmSync(dir, { recursive: true })
 })
 
+test('a skip route outputs Owlwatch’s label or nothing, never a runner of its own', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pick-'))
+  const env = { GITHUB_OUTPUT: path.join(dir, 'out'), GITHUB_STEP_SUMMARY: path.join(dir, 'sum') }
+  const routes = parseRoutes({ INPUT_ROUTES: 'win: owlwatch-4vcpu-windows-2025 -> skip\nmac: owlwatch-macos -> skip\nlinux: owlwatch-linux -> skip' })
+  const s = await stub([{ labels: {
+    win: { answer: 'fallback', reason: 'no Windows' },
+    mac: { answer: 'want' },
+    linux: { answer: 'want' },
+  }, graceSeconds: 0 }])
+  const printed = []
+  const write = process.stdout.write
+  try {
+    const chosen = await decide(s.env(), routes, clock())
+    // A label that is neither want nor want sized is the fallback: nothing.
+    chosen.linux = { label: 'evil-label', reason: 'x' }
+    process.stdout.write = (line) => printed.push(line)
+    writeOutputs(env, routes, chosen)
+  } finally {
+    process.stdout.write = write
+    await s.close()
+  }
+  assert.equal(fs.readFileSync(env.GITHUB_OUTPUT, 'utf8'), 'win=\nmac=owlwatch-macos\nlinux=\n')
+  assert.match(fs.readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'), /\| win \| skipped \| no Windows \|/)
+  assert.match(printed.join(''), /::warning title=Owlwatch runner \(win\)::skipped: no Windows/)
+  assert.doesNotMatch(printed.join(''), /::\w+ [^\n]*::skip:/)
+  fs.rmSync(dir, { recursive: true })
+})
+
 test('a route named like an Object property is still decided', async () => {
   const routes = parseRoutes({ INPUT_ROUTES: 'constructor: owlwatch-linux -> ubuntu-latest' })
   const s = await stub([{ labels: { constructor: { answer: 'fallback', reason: 'no Linux' } }, graceSeconds: 0 }])
@@ -366,6 +394,18 @@ test('alert: a fallback with no open issue opens one, labelled, saying when, whi
   }
 })
 
+test('alert: a skipped route opens the issue too, saying it was skipped', async () => {
+  const g = await github()
+  try {
+    const routes = parseRoutes({ INPUT_ROUTES: 'win: owlwatch-4vcpu-windows-2025 -> skip' })
+    const said = await alert(g.env(), routes, { win: { label: 'skip', reason: 'no Windows' } }, fixed)
+    assert.match(said, /Opened fallback issue/)
+    assert.match(g.issues[0].comments[0], /`owlwatch-4vcpu-windows-2025` → skipped/)
+  } finally {
+    await g.close()
+  }
+})
+
 test('alert: a fallback with an issue open comments on it, never opens another', async () => {
   const g = await github({ issues: [labelled(7)] })
   try {
@@ -481,5 +521,84 @@ test('alert: pull requests carrying the label are skipped, however many come fir
     } finally {
       await g.close()
     }
+  }
+})
+
+test('sized: only want with one memory word right after its CPU word', () => {
+  const want = 'owlwatch-4vcpu-ubuntu-latest'
+  assert.equal(sized(want, 'owlwatch-4vcpu-4gb-ubuntu-latest'), true)
+  assert.equal(sized('owlwatch-ubuntu-26.04-16cpu', 'owlwatch-ubuntu-26.04-16cpu-6gb'), true)
+  for (const label of [
+    want, // the want itself is no sizing
+    'owlwatch-4gb-4vcpu-ubuntu-latest', // not after the CPU word
+    'owlwatch-4vcpu-ubuntu-latest-4gb',
+    'owlwatch-4vcpu-0gb-ubuntu-latest', // no such memory
+    'owlwatch-4vcpu-4096gb-ubuntu-latest',
+    'owlwatch-4vcpu-4gb-2gb-ubuntu-latest', // two words
+    'owlwatch-4vcpu-4GB-ubuntu-latest',
+    'owlwatch-8vcpu-4gb-ubuntu-latest', // another machine
+    'owlwatch-4vcpu-4gb-ubuntu-2404',
+    'evil-4vcpu-4gb-ubuntu-latest',
+    'owlwatch-4vcpu-4gb-ubuntu-latest\nx',
+    undefined,
+    42,
+  ]) {
+    assert.equal(sized(want, label), false, String(label))
+  }
+  // A want naming its memory, or no CPUs, is never sized.
+  assert.equal(sized('owlwatch-4vcpu-8gb-ubuntu-latest', 'owlwatch-4vcpu-4gb-8gb-ubuntu-latest'), false)
+  assert.equal(sized('owlwatch-ubuntu-latest', 'owlwatch-ubuntu-4gb-latest'), false)
+})
+
+test('a want with a sized label runs on it; anything else Owlwatch names is ignored', async () => {
+  const routes = parseRoutes({ INPUT_ROUTES: 'large: owlwatch-4vcpu-ubuntu-latest -> ubuntu-latest\nsmall: owlwatch-2vcpu-ubuntu-latest -> ubuntu-latest' })
+  const s = await stub([{
+    labels: {
+      large: { answer: 'want', reason: 'memory fitted to 4 GB of the 8 GB its label asks for', label: 'owlwatch-4vcpu-4gb-ubuntu-latest' },
+      small: { answer: 'want', label: 'owlwatch-2vcpu-ubuntu-latest-evil' },
+    },
+    graceSeconds: 0,
+  }])
+  try {
+    const got = await decide(s.env(), routes, clock())
+    assert.equal(got.large.label, 'owlwatch-4vcpu-4gb-ubuntu-latest')
+    assert.match(got.large.reason, /memory fitted to 4 GB/)
+    assert.equal(got.small.label, 'owlwatch-2vcpu-ubuntu-latest')
+  } finally {
+    await s.close()
+  }
+})
+
+test('a sized label is only ever taken with want', async () => {
+  const s = await stub([{ labels: { runner: { answer: 'fallback', reason: 'no', label: 'owlwatch-macos-4gb' } }, graceSeconds: 0 }])
+  try {
+    assert.equal((await decide(s.env(), one, clock())).runner.label, 'macos-15')
+  } finally {
+    await s.close()
+  }
+})
+
+test('a sized want is output as a notice, and is no fallback for the alert', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pick-'))
+  const env = { GITHUB_OUTPUT: path.join(dir, 'out'), GITHUB_STEP_SUMMARY: path.join(dir, 'sum') }
+  const routes = parseRoutes({ INPUT_ROUTES: 'large: owlwatch-4vcpu-ubuntu-latest -> ubuntu-latest' })
+  const chosen = { large: { label: 'owlwatch-4vcpu-4gb-ubuntu-latest', reason: 'Owlwatch is healthy and has it; memory fitted' } }
+  const printed = []
+  const write = process.stdout.write
+  process.stdout.write = (s) => printed.push(s)
+  try {
+    writeOutputs(env, routes, chosen)
+  } finally {
+    process.stdout.write = write
+  }
+  assert.equal(fs.readFileSync(env.GITHUB_OUTPUT, 'utf8'), 'large=owlwatch-4vcpu-4gb-ubuntu-latest\n')
+  assert.match(printed.join(''), /^::notice /)
+  fs.rmSync(dir, { recursive: true })
+
+  const g = await github({ issues: [labelled(7)] })
+  try {
+    assert.match(await alert(g.env(), routes, chosen, fixed), /Closed fallback issue #7/)
+  } finally {
+    await g.close()
   }
 })
