@@ -7,6 +7,22 @@ the label but none is ready (one restarting, say), the picker waits out the
 repository's grace period first. A busy but healthy Owlwatch keeps the job;
 this is a health check, not a scheduler. Design: `docs/runner-fallback.md`.
 
+## Where this is used
+
+This repository rarely runs CI of its own, but it is not dead: it is the
+published copy of Owlwatch's `actions/runner/`, copied here by hand
+(`docs/runner-fallback.md`, P7, in `owlwatch-sh/owlwatch`).
+
+- **Owlwatch** (`owlwatch-sh/owlwatch`): ten of its workflows pick their
+  runners with it, pinned by commit SHA.
+- **vm** (`owlwatch-sh/vm`): its `ci.yml`, pinned by SHA.
+- **canary** (`owlwatch-sh/canary`): `picker-acceptance.yml`, at `v1`.
+
+**It must stay public**: GitHub fetches an action used from another owner's
+repository only from a public one. Making it private, or deleting it, breaks
+every one of those workflows; archiving keeps the pinned versions working but
+stops new releases.
+
 ```yaml
 jobs:
   pick:
