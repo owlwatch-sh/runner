@@ -20,10 +20,19 @@ published copy of Owlwatch's `actions/runner/`, copied here by hand
 - **vm** (`owlwatch-sh/vm`): its `ci.yml`, pinned by SHA.
 - **canary** (`owlwatch-sh/canary`): `picker-acceptance.yml`, at `v1`.
 
-**It must stay public**: GitHub fetches an action used from another owner's
-repository only from a public one. Making it private, or deleting it, breaks
-every one of those workflows; archiving keeps the pinned versions working but
-stops new releases.
+It is also the published picker Owlwatch tells its customers to add: the
+dashboard and Owlwatch's runner-picker workflow pull requests write
+`owlwatch-sh/runner@v1` into workflows in the customers' own organizations.
+
+**It must stay public** because of those customers: GitHub fetches an action
+used from another owner's repository only from a public one. The
+`owlwatch-sh` repositories above could reach a private copy through the
+organization's settings; customers' workflows could not. Making it private,
+or deleting it, breaks every customer workflow that uses it; deleting it also
+breaks the repositories above. Archiving keeps the published versions
+working but stops new releases.
+
+## Usage
 
 ```yaml
 jobs:
