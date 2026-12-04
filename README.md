@@ -13,7 +13,7 @@ This repository rarely runs CI of its own, but it is not dead: it is the
 published copy of Owlwatch's `actions/runner/`, copied here by hand
 (`docs/runner-fallback.md`, P7, in `owlwatch-sh/owlwatch`).
 
-- **Owlwatch** (`owlwatch-sh/owlwatch`): ten of its workflows pick their
+- **Owlwatch** (`owlwatch-sh/owlwatch`): twelve of its workflows pick their
   runners with it, pinned by commit SHA.
 - **Barnaby** (`owlwatch-sh/barnaby`): its `ci.yml` and `release.yml`,
   pinned by SHA, from owlwatch-sh/barnaby#167 on.
@@ -22,7 +22,7 @@ published copy of Owlwatch's `actions/runner/`, copied here by hand
 
 It is also the published picker Owlwatch tells its customers to add: the
 dashboard and Owlwatch's runner-picker workflow pull requests write
-`owlwatch-sh/runner@v1` into workflows in the customers' own organizations.
+`owlwatch-sh/runner-picker@v1` into workflows in the customers' own organizations.
 
 **It must stay public** because of those customers: GitHub fetches an action
 used from another owner's repository only from a public one. The
@@ -46,7 +46,7 @@ jobs:
       runner: ${{ steps.p.outputs.runner }}
     steps:
       - id: p
-        uses: owlwatch-sh/runner@v1
+        uses: owlwatch-sh/runner-picker@v1
         with:
           want: owlwatch-macos
           fallback: macos-15
