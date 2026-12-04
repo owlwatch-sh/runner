@@ -15,6 +15,8 @@ published copy of Owlwatch's `actions/runner/`, copied here by hand
 
 - **Owlwatch** (`owlwatch-sh/owlwatch`): ten of its workflows pick their
   runners with it, pinned by commit SHA.
+- **Barnaby** (`owlwatch-sh/barnaby`): its `ci.yml` and `release.yml`,
+  pinned by SHA, from owlwatch-sh/barnaby#167 on.
 - **vm** (`owlwatch-sh/vm`): its `ci.yml`, pinned by SHA.
 - **canary** (`owlwatch-sh/canary`): `picker-acceptance.yml`, at `v1`.
 
